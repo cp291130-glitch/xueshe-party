@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>學舌大會</title>
+<style>
+:root{--bg:#ffd23f;--ink:#1d1a3d;--red:#f2415a;--teal:#0f8f83;--paper:#fff8e1;--soft:#ffe48a}
+*{box-sizing:border-box;margin:0}
+html{-webkit-text-size-adjust:100%}
+body{font-family:"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;background:var(--bg);color:var(--ink);min-height:100dvh;line-height:1.5}
+main{max-width:480px;margin:auto;min-height:100dvh;padding:max(20px,env(safe-area-inset-top)) 16px max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:16px}
+h1{font-size:52px;font-weight:900;line-height:1.1}
+h2{font-size:32px;font-weight:900;line-height:1.2}
+button,input{font:inherit;color:inherit;border:0;border-radius:14px;min-height:52px;padding:10px 16px;width:100%}
+input{background:var(--paper);font-size:18px}
+button{background:var(--ink);color:#fff;font-weight:800;font-size:18px;cursor:pointer}
+button.alt{background:var(--paper);color:var(--ink)}
+button.go{background:var(--red)}
+button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible{outline:4px solid var(--teal);outline-offset:2px}
+.row{display:flex;gap:10px}
+.mid{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center}
+.code{font-size:48px;font-weight:900;letter-spacing:.14em;background:var(--ink);color:var(--bg);border-radius:18px;text-align:center;padding:8px 0 8px .14em}
+.list{display:flex;flex-direction:column;gap:8px}
+.p{display:flex;align-items:center;gap:12px;background:var(--paper);border-radius:14px;padding:8px 14px;font-weight:700}
+.p svg{width:44px;height:44px;flex:none}
+.p .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.p b{font-size:22px;font-variant-numeric:tabular-nums}
+.big{width:min(62vw,260px);height:auto}
+.num{font-size:150px;font-weight:900;line-height:1}
+.score{font-size:84px;font-weight:900;line-height:1;font-variant-numeric:tabular-nums}
+.bar{width:100%;height:18px;border-radius:9px;background:var(--soft);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--red);transform-origin:left;animation:fill linear both}
+@keyframes fill{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.tag{background:var(--red);color:#fff;border-radius:10px;padding:2px 12px;font-weight:800}
+.faces{display:flex;justify-content:space-between}
+.faces button{width:56px;min-height:56px;padding:4px;background:transparent}
+.faces button[aria-pressed=true]{background:var(--ink)}
+.wheelbox{position:relative;width:250px;height:250px}
+.wheel{width:250px;height:250px;border-radius:50%;position:relative;background:conic-gradient(#f2415a 0 60deg,#fff8e1 60deg 120deg,#0f8f83 120deg 180deg,#ffb000 180deg 240deg,#1d1a3d 240deg 300deg,#fff8e1 300deg);transition:transform 3s cubic-bezier(.12,.7,.1,1)}
+.wheel span{position:absolute;left:50%;top:50%;width:80px;margin:-14px 0 0 -40px;font-weight:900;font-size:18px;text-align:center}
+.wheelbox:after{content:"";position:absolute;top:-8px;left:50%;margin-left:-13px;border:13px solid transparent;border-top:24px solid var(--ink)}
+.err{background:var(--ink);color:#fff;border-radius:14px;padding:12px 16px}
+small{font-size:14px}
+@media(prefers-reduced-motion:reduce){.wheel{transition-duration:.01s}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<div id="voices" hidden></div>
+<script>
+'use strict';
+const SR=16000, MAXP=5, $=s=>document.querySelector(s), app=$('#app');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)), rnd=n=>Math.floor(Math.random()*n);
+const LOCAL=new URLSearchParams(location.search).has('local');
+const SPEED=LOCAL?+(new URLSearchParams(location.search).get('speed')||1):1;
+
+/* ---------- 原創合成音效 ---------- */
+function synth(dur,f,a,{s=1,n=10,noise=0}={}){
+  const N=Math.floor(dur*SR),o=new Float32Array(N);let ph=0,lp=0;
+  for(let i=0;i<N;i++){const t=i/SR,hz=f(t);ph+=2*Math.PI*hz/SR;let v=0;
+    for(let k=1;k<=n&&hz*k<7000;k++)v+=Math.sin(ph*k)/Math.pow(k,s);
+    lp+=.35*((Math.random()*2-1)-lp);
+    o[i]=(v*(1-noise)+lp*3*noise)*a(t);}
+  return norm(o);
+}
+function norm(o,p=.8){let m=0;for(const v of o)m=Math.max(m,Math.abs(v));if(m>.001)for(let i=0;i<o.length;i++)o[i]*=p/m;return o}
+const env=(t,a,b,at=.03,rl=.08)=>t<a||t>b?0:Math.min(1,(t-a)/at,(b-t)/rl);
+const beats=(t,list)=>Math.max(0,...list.map(([a,b])=>env(t,a,b)));
+const lerp=(t,pts)=>{for(let i=1;i<pts.length;i++)if(t<=pts[i][0]){const[a,x]=pts[i-1],[b,y]=pts[i];return x+(y-x)*(t-a)/(b-a)}return pts[pts.length-1][1]};
+const SOUNDS=[
+ ['撒嬌的貓',()=>synth(1.3,t=>lerp(t,[[0,420],[.35,760],[1.3,380]]),t=>env(t,0,1.3,.1,.4),{s:1.1})],
+ ['不耐煩的牛',()=>synth(1.9,t=>lerp(t,[[0,120],[.5,175],[1.9,105]]),t=>env(t,0,1.9,.2,.5),{s:.8})],
+ ['睡過頭的公雞',()=>synth(2.2,t=>lerp(t,[[0,420],[.25,520],[.45,440],[.7,780],[1.4,820],[2.2,430]]),t=>beats(t,[[0,.2],[.26,.46],[.54,2.2]]),{s:.9})],
+ ['救護車路過',()=>synth(2.4,t=>(t%1.2<.6?620:470),t=>env(t,0,2.4,.05,.5),{s:1.8})],
+ ['三隻鴨子',()=>synth(1.7,t=>300-160*((t%.55)/.55),t=>beats(t,[[0,.32],[.55,.87],[1.1,1.55]]),{s:.5,noise:.12})],
+ ['幽浮降落',()=>synth(2.4,t=>520-130*t+70*Math.sin(t*28),t=>env(t,0,2.4,.2,.5),{s:2})],
+ ['發不動的機車',()=>synth(2.4,t=>t<1.5?95+25*Math.sin(t*40):lerp(t,[[1.5,90],[2,230],[2.4,150]]),t=>beats(t,[[0,.4],[.55,.95],[1.1,2.4]]),{s:.4,noise:.2})],
+ ['剛醒的殭屍',()=>synth(2.3,t=>lerp(t,[[0,95],[.8,140],[1.4,100],[2.3,82]])+6*Math.sin(t*50),t=>env(t,0,2.3,.3,.6),{s:.6,noise:.2})],
+ ['彈簧玩具',()=>synth(1.6,t=>280+260*Math.abs(Math.sin(t*9))*(1-t/2),t=>env(t,0,1.6,.01,.9),{s:1.3})],
+ ['得意的青蛙',()=>synth(1.6,t=>(t%.8<.35?170:260),t=>beats(t,[[0,.3],[.36,.62],[.8,1.1],[1.16,1.5]])*(.6+.4*Math.sin(t*190)),{s:.6})],
+ ['壞掉的門鈴',()=>synth(2,t=>t<.6?660:t<1.2?520:420-60*(t-1.2),t=>beats(t,[[0,.55],[.6,1.15],[1.2,2]]),{s:2})],
+ ['超人起飛',()=>synth(1.8,t=>lerp(t,[[0,180],[.3,200],[1.8,820]]),t=>env(t,0,1.8,.05,.5),{s:1.2,noise:.1})],
+ ['巫婆的笑聲',()=>synth(2.1,t=>720-150*t+90*(1-(t%.3)/.3),t=>beats(t,[0,1,2,3,4,5,6].map(i=>[i*.3,i*.3+.2])),{s:.9})],
+ ['傷心的長號',()=>synth(2.6,t=>t<.5?330:t<1?311:t<1.5?294:277+9*Math.sin(t*32),t=>beats(t,[[0,.45],[.5,.95],[1,1.45],[1.5,2.6]]),{s:.7})]
+];
+const fart=()=>synth(1.1,t=>lerp(t,[[0,110],[.5,75],[1.1,130]])+20*Math.sin(t*90),t=>env(t,0,1.1,.02,.2)*(.55+.45*Math.sign(Math.sin(t*150))),{s:.3,noise:.25});
+
+/* ---------- 惡搞效果 ---------- */
+const FX={
+ echo:['山谷回音',x=>{const d=SR*.22|0,o=new Float32Array(x.length+d*3);[1,.6,.4,.25].forEach((g,k)=>x.forEach((v,i)=>o[i+k*d]+=v*g));return norm(o)}],
+ chip:['花栗鼠',x=>Float32Array.from({length:x.length/1.7|0},(_,i)=>x[i*1.7|0])],
+ slow:['慢動作',x=>Float32Array.from({length:x.length*1.5|0},(_,i)=>x[i/1.5|0])],
+ chop:['訊號不良',x=>x.map((v,i)=>(i/(SR*.09)|0)%2?0:v)],
+ dist:['大聲公',x=>norm(x.map(v=>Math.max(-.12,Math.min(.12,v*3))),.6)],
+ fart:['變成屁聲',()=>fart()]
+};
+
+/* ---------- 評分 ---------- */
+function analyse(x){
+  const H=320,W=640,E=[],P=[];
+  for(let i=0;i+W+230<x.length;i+=H){
+    let e=0;for(let j=0;j<W;j++)e+=x[i+j]*x[i+j];e=Math.sqrt(e/W);E.push(e);
+    let best=0,lag=0;const c=[];
+    if(e>.004){for(let L=16;L<229;L++){let s=0,q=0;for(let j=0;j<W;j+=2){s+=x[i+j]*x[i+j+L];q+=x[i+j+L]**2}c[L]=s/Math.sqrt(q*e*e*W/2+1e-9);if(c[L]>best)best=c[L]}
+      for(let L=17;L<228;L++)if(c[L]>best*.88&&c[L]>=c[L-1]&&c[L]>=c[L+1]){lag=L;break}}
+    P.push(best>.45&&lag?12*Math.log2(SR/lag/100):null);
+  }
+  const m=Math.max(0,...E);if(m<.012)return null;
+  let a=E.findIndex(e=>e>m*.12),b=E.length-1;while(E[b]<m*.12)b--;
+  if(b-a<4)return null;
+  const e=E.slice(a,b+1).map(v=>v/m),p=P.slice(a,b+1);let on=0,q=true;
+  for(const v of e){if(q&&v>.4){on++;q=false}else if(v<.2)q=true}
+  return{e,p,on,len:b-a+1};
+}
+const rs=(a,n)=>Array.from({length:n},(_,i)=>a[Math.round(i*(a.length-1)/(n-1))]);
+const med=a=>{const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]};
+function score(ref,take){
+  const A=analyse(ref),B=analyse(take);if(!A||!B)return 0;
+  const n=60,pa=rs(A.p,n),pb=rs(B.p,n),ea=rs(A.e,n),eb=rs(B.e,n);
+  const va=pa.filter(v=>v!=null),vb=pb.filter(v=>v!=null);let mel=.15;
+  if(va.length>5&&vb.length>5){const ma=med(va),mb=med(vb);let d=0,c=0;
+    for(let i=0;i<n;i++)if(pa[i]!=null){let b=99;for(let j=Math.max(0,i-4);j<=Math.min(n-1,i+4);j++)if(pb[j]!=null)b=Math.min(b,Math.abs(pa[i]-ma-pb[j]+mb));d+=Math.min(b,7);c++}
+    mel=Math.max(0,1-d/c/5.5)}
+  const me=ea.reduce((a,b)=>a+b)/n,mf=eb.reduce((a,b)=>a+b)/n;let s=0,q=0,r=0,df=0;
+  for(let i=0;i<n;i++){s+=(ea[i]-me)*(eb[i]-mf);q+=(ea[i]-me)**2;r+=(eb[i]-mf)**2;df+=Math.abs(ea[i]-eb[i])}
+  const rhy=Math.max(0,.5*Math.max(0,s/Math.sqrt(q*r+1e-9))+.5*(1-df/n*2));
+  const att=Math.max(0,1-Math.abs(A.on-B.on)/Math.max(A.on,2)), len=Math.min(A.len,B.len)/Math.max(A.len,B.len);
+  return Math.round(100*Math.min(1,.42*mel+.28*rhy+.15*att+.15*len));
+}
+
+/* ---------- 音訊 ---------- */
+let ac,mic,voice,rec=null,amp=0,ana;
+const i16=f=>{const o=new Int16Array(f.length);for(let i=0;i<f.length;i++)o[i]=Math.max(-1,Math.min(1,f[i]))*32767;return o.buffer};
+const f32=b=>{const u=b instanceof ArrayBuffer?new Uint8Array(b):new Uint8Array(b.buffer,b.byteOffset,b.byteLength);const c=u.slice(0,u.length&~1);return Float32Array.from(new Int16Array(c.buffer),v=>v/32767)};
+async function audioOn(){
+  ac=ac||new(window.AudioContext||window.webkitAudioContext)();ac.resume();
+  if(mic)return;
+  if(!navigator.mediaDevices)throw Error('這個網址不能使用麥克風，請用 https 開頭的網址開啟。');
+  try{mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:true}})}
+  catch(e){throw Error('沒有麥克風權限。請在瀏覽器設定允許麥克風，再試一次。')}
+  voice=mic.clone();
+  const src=ac.createMediaStreamSource(mic),sp=ac.createScriptProcessor(2048,1,1),z=ac.createGain();z.gain.value=0;
+  sp.onaudioprocess=e=>{if(rec)rec.push(new Float32Array(e.inputBuffer.getChannelData(0)))};
+  src.connect(sp);sp.connect(z);z.connect(ac.destination);
+  ana=ac.createAnalyser();ana.fftSize=512;ana.connect(ac.destination);
+  navigator.wakeLock?.request('screen').catch(()=>{});
+}
+function play(f){if(!f.length)return;const b=ac.createBuffer(1,f.length,SR);b.copyToChannel(f,0);const s=ac.createBufferSource();s.buffer=b;s.connect(ana);s.start()}
+async function record(sec){
+  rec=[];await sleep(sec*1000);const r=rec;rec=null;
+  const n=r.reduce((a,c)=>a+c.length,0),x=new Float32Array(n);let o=0;for(const c of r){x.set(c,o);o+=c.length}
+  const k=ac.sampleRate/SR,out=new Float32Array(n/k|0);
+  for(let i=0;i<out.length;i++){let s=0,c=0;for(let j=i*k|0;j<(i+1)*k&&j<n;j++){s+=x[j];c++}out[i]=s/(c||1)}
+  return out;
+}
+(function loop(){requestAnimationFrame(loop);const m=document.querySelectorAll('[data-mouth]');if(!ana||!m.length)return;
+  const d=new Uint8Array(ana.fftSize);ana.getByteTimeDomainData(d);let p=0;for(const v of d)p=Math.max(p,Math.abs(v-128));
+  amp=amp*.6+p/128*.4;m.forEach(e=>e.setAttribute('ry',3+amp*17))})();
+
+/* ---------- 角色 ---------- */
+const SKIN=['#f2415a','#0f8f83','#5b4bd6','#ff8a1f','#2f7de1'];
+function face(i,big){const c=SKIN[i%5],shape=[
+ '<path d="M50 6C80 6 94 28 94 54S78 96 50 96 6 82 6 54 20 6 50 6Z"/>','<rect x="8" y="14" width="84" height="80" rx="26"/>','<path d="M50 4 60 18 78 12 80 30 95 40 90 60 92 84 70 94H30L8 84 10 60 5 40 20 30 22 12 40 18Z"/>',
+ '<path d="M18 4 36 20H64L82 4 92 40V76Q92 96 70 96H30Q8 96 8 76V40Z"/>','<path d="M50 4C66 30 94 44 94 66S74 96 50 96 6 88 6 66 34 30 50 4Z"/>'][i%5];
+ return `<svg viewBox="0 0 100 100" ${big?'class="big"':''} aria-hidden="true"><g fill="${c}">${shape}</g><circle cx="35" cy="44" r="9" fill="#fff"/><circle cx="65" cy="44" r="9" fill="#fff"/><circle cx="37" cy="45" r="4" fill="#1d1a3d"/><circle cx="63" cy="45" r="4" fill="#1d1a3d"/><ellipse cx="50" cy="70" rx="17" ry="${big?3:6}" fill="#1d1a3d" ${big?'data-mouth':''}/></svg>`}
+
+/* ---------- 連線 ---------- */
+let me='',isHost=false,code='',net=null,peer=null;
+const calls={};
+function loadPeer(){return window.Peer?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';s.onload=ok;s.onerror=()=>no(Error('連線元件載入失敗，請檢查網路。'));document.head.append(s)})}
+function localNet(){
+  me=Math.random().toString(36).slice(2);const hid='host-'+code;if(isHost)me=hid;
+  const bc=new BroadcastChannel('xs-'+code);
+  bc.onmessage=e=>{const{from,to,m}=e.data;if(to===me||(to==='*'&&from===hid))isHost?hostMsg(from,m):clientMsg(m)};
+  net={send:(to,m)=>bc.postMessage({from:me,to:to||hid,m}),close:()=>bc.close()};
+}
+async function peerNet(){
+  await loadPeer();const pre='xueshe-dahui-';
+  peer=isHost?new Peer(pre+code):new Peer();const conns={};
+  await new Promise((ok,no)=>{const t=setTimeout(()=>no(Error('連不上配對伺服器，請稍後再試。')),12000);
+    peer.once('open',()=>{clearTimeout(t);ok()});peer.once('error',e=>{clearTimeout(t);no(Error(e.type==='unavailable-id'?'房號重複了，請再按一次開房間。':'連線失敗，請稍後再試。'))})});
+  me=peer.id;
+  peer.on('disconnected',()=>{if(!peer.destroyed)peer.reconnect()});
+  peer.on('call',c=>{c.answer(voice);hook(c)});
+  if(isHost){
+    peer.on('connection',c=>{conns[c.peer]=c;c.on('data',m=>hostMsg(c.peer,m));c.on('close',()=>{delete conns[c.peer];leave(c.peer)})});
+    net={send:(to,m)=>{for(const id in conns)if((to==='*'||to===id)&&conns[id].open)conns[id].send(m)}};
+  }else{
+    const c=peer.connect(pre+code,{reliable:true});
+    await new Promise((ok,no)=>{const t=setTimeout(()=>no(Error('連不到房主。可能房號錯了，或其中一方的網路擋住直接連線，換成 Wi-Fi 再試。')),15000);
+      c.on('open',()=>{clearTimeout(t);ok()});peer.on('error',e=>{if(e.type==='peer-unavailable'){clearTimeout(t);no(Error('找不到這個房間，請確認房號。'))}})});
+    c.on('data',clientMsg);c.on('close',()=>fail('房主離開了，遊戲結束。'));
+    net={send:(_,m)=>c.open&&c.send(m)};
+  }
+}
+function hook(c){calls[c.peer]=c;c.on('stream',s=>{let a=document.getElementById('v-'+c.peer);if(!a){a=document.createElement('audio');a.id='v-'+c.peer;a.autoplay=true;a.playsInline=true;$('#voices').append(a)}a.srcObject=s;a.play().catch(()=>{})});
+  c.on('close',()=>{delete calls[c.peer];document.getElementById('v-'+c.peer)?.remove()})}
+let talk=true;
+function syncVoice(){
+  if(!S)return;const open=talk&&['lobby','wheel','end'].includes(S.phase);
+  voice?.getAudioTracks().forEach(t=>t.enabled=open);
+  if(peer)for(const p of S.players)if(p.id>me&&!calls[p.id]){const c=peer.call(p.id,voice);if(c)hook(c)}
+}
+
+/* ---------- 房主：遊戲流程 ---------- */
+let S=null,H=null;
+const pub=()=>S.players.map(p=>p.id);
+function cast(buf){const m={t:'s',s:S,buf};net.send('*',m);clientMsg(structuredClone(m))}
+function hostStart(){H={seen:{},takes:{},fx:{},x2:{},custom:[],round:0};S={phase:'lobby',players:[],round:0,rounds:5,custom:0};hostMsg(me,{t:'hello',name:my.name,face:my.face});
+  setInterval(()=>{net.send('*',{t:'hb'});for(const p of[...S.players])if(p.id!==me&&Date.now()-H.seen[p.id]>15000)leave(p.id)},3000)}
+function leave(id){const n=S.players.length;S.players=S.players.filter(p=>p.id!==id);if(S.players.length!==n&&S.phase==='lobby')cast()}
+function hostMsg(id,m){
+  if(!m||typeof m!=='object')return;H.seen[id]=Date.now();const p=S.players.find(p=>p.id===id);
+  if(m.t==='hello'){if(p)return;
+    if(S.players.length>=MAXP||S.phase!=='lobby')return net.send(id,{t:'no',why:S.phase==='lobby'?'房間滿了，最多 5 人。':'這局已經開始，等下一局再加入。'});
+    S.players.push({id,name:String(m.name||'無名氏').slice(0,10),face:(m.face|0)%5,score:0});cast();return}
+  if(!p)return;
+  const okBuf=m.buf&&m.buf.byteLength<=SR*2*7;
+  if(m.t==='take'&&S.phase==='wait1'||m.t==='take'&&S.phase==='rec'){if(okBuf&&m.r===S.round)H.takes[id]=f32(m.buf)}
+  else if(m.t==='prompt'&&S.phase==='lobby'&&okBuf&&H.custom.length<10){const x=f32(m.buf);if(analyse(x)){H.custom.push([p.name+' 的題目',()=>norm(x)]);S.custom=H.custom.length;cast()}}
+  else if(m.t==='pick'&&S.phase==='wheel'){const s=S.spins[id];if(s&&s.k==='fx'&&!s.done&&m.to!==id&&S.players.some(q=>q.id===m.to)){H.fx[m.to]=s.fx;s.done=true;cast()}}
+}
+async function until(fn,ms){const e=Date.now()+ms/SPEED;while(Date.now()<e&&!fn())await sleep(60)}
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+async function runGame(){
+  const pool=[...shuffle([...H.custom]),...shuffle([...SOUNDS])].slice(0,S.rounds);shuffle(pool);
+  S.players.forEach(p=>p.score=0);H.fx={};H.x2={};
+  for(let r=0;r<pool.length&&S.players.length;r++){
+    const ref=pool[r][1](),dur=ref.length/SR;H.takes={};
+    Object.assign(S,{round:r+1,rounds:pool.length,title:pool[r][0],dur,phase:'listen',spins:null});cast(i16(ref));await sleep((dur*1000+1300)/SPEED);
+    S.phase='count';cast();await sleep(3000/SPEED);
+    S.phase='rec';cast();await sleep(dur*1000+700);
+    S.phase='wait1';cast();await until(()=>pub().every(id=>H.takes[id]),7000);
+    const fx=H.fx,x2=H.x2;H.fx={};H.x2={};
+    for(const p of shuffle([...S.players])){
+      if(!S.players.includes(p))continue;
+      const t=H.takes[p.id]||new Float32Array(0);let pts=t.length?score(ref,t):0,out=t;const f=fx[p.id];
+      if(f&&(t.length||f==='fart')){out=FX[f][1](t);pts=Math.max(0,pts-15)}
+      if(x2[p.id])pts*=2;
+      S.phase='play';S.now={id:p.id,name:p.name,face:p.face,fx:f?FX[f][0]:'',x2:!!x2[p.id],pts:null,none:!t.length};cast(i16(out));await sleep((out.length/SR*1000+500)/SPEED);
+      p.score+=pts;S.now.pts=pts;cast();await sleep(2200/SPEED);
+    }
+    if(r<pool.length-1){
+      S.spins={};const solo=S.players.length<2;
+      for(const p of S.players){const seg=solo?[0,2,3,5][rnd(4)]:rnd(6),k=['10','fx','x2','20','fx','no'][seg];S.spins[p.id]={seg,k,done:k!=='fx'};
+        if(k==='10'||k==='20')p.score+=+k;if(k==='x2')H.x2[p.id]=true;if(k==='fx')S.spins[p.id].fx=Object.keys(FX)[rnd(6)]}
+      S.phase='wheel';cast();await sleep(5500/SPEED);
+      await until(()=>S.players.every(p=>S.spins[p.id].done),9000);
+      for(const p of S.players){const s=S.spins[p.id];if(!s.done){const o=S.players.filter(q=>q!==p);if(o.length)H.fx[o[rnd(o.length)].id]=s.fx;s.done=true}}
+      cast();await sleep(1200/SPEED);
+    }
+  }
+  S.phase='end';cast();
+}
+
+/* ---------- 玩家端 ---------- */
+let key='',beat=0,heard=0;
+function clientMsg(m){
+  if(!m)return;heard=Date.now();if(m.t==='no')return fail(m.why);if(m.t!=='s')return;
+  if(!isHost)S=m.s;const s=m.s;
+  if(!beat&&!isHost)beat=setInterval(()=>{if(Date.now()-heard>15000)return fail('和房主的連線斷了，遊戲結束。');net.send(null,{t:'hi'})},4000);
+  if(m.buf&&m.buf.byteLength)play(f32(m.buf));
+  const k=s.phase+s.round+(s.now?.id||'');const fresh=k!==key;key=k;view(s,fresh);syncVoice();
+  if(fresh&&s.phase==='rec')record(s.dur+.7).then(x=>toHost({t:'take',r:s.round,buf:i16(x)}));
+}
+const toHost=m=>isHost?hostMsg(me,m):net.send(null,m);
+function fail(msg){clearInterval(beat);try{peer?.destroy()}catch(e){}app.innerHTML=`<div class="mid"><h2>連線中斷</h2><p class="err">${esc(msg)}</p><button onclick="location.reload()">回首頁</button></div>`}
+
+/* ---------- 畫面 ---------- */
+let my={name:'',face:rnd(5)};try{my={...my,...JSON.parse(localStorage.xs||'{}')}}catch(e){}
+const hash=(location.hash.slice(1).match(/^[A-Z0-9]{5}$/i)||[''])[0].toUpperCase();
+function home(err=''){
+  app.innerHTML=`<div class="mid" style="flex:0 1 auto;padding-top:4vh">${face(my.face,1)}<h1>學舌大會</h1><p>聽一段怪聲，一次機會學給大家聽。</p></div>
+  <div class="faces" role="group" aria-label="選角色">${SKIN.map((_,i)=>`<button data-a="face" data-v="${i}" aria-label="角色 ${i+1}" aria-pressed="${i==my.face}">${face(i)}</button>`).join('')}</div>
+  <input id="name" maxlength="10" placeholder="你的名字" aria-label="你的名字" value="${esc(my.name)}">
+  ${hash?'':'<button class="go" data-a="create">開房間</button>'}
+  <div class="row"><input id="code" maxlength="5" placeholder="輸入房號" aria-label="房號" autocapitalize="characters" autocomplete="off" value="${esc(hash)}"><button data-a="join" class="${hash?'go':''}">加入</button></div>
+  ${hash?'<button class="alt" data-a="create">自己開新房間</button>':''}
+  ${err?`<p class="err" role="alert">${esc(err)}</p>`:''}<small>需要麥克風。戴耳機效果最好。</small>`;
+}
+const rank=s=>`<div class="list">${[...s.players].sort((a,b)=>b.score-a.score).map(p=>`<div class="p">${face(p.face)}<span class="n">${esc(p.name)}</span><b>${p.score}</b></div>`).join('')}</div>`;
+const talkBtn=()=>`<button class="alt" data-a="talk">${talk?'語音聊天：開':'語音聊天：關'}</button>`;
+function view(s,fresh){
+  const top=`<div class="row" style="justify-content:space-between;font-weight:800"><span>第 ${s.round} / ${s.rounds} 題</span><span>${esc(s.title||'')}</span></div>`,P=s.phase;
+  if(P==='lobby')app.innerHTML=`<p>把房號給朋友</p><div class="code">${code}</div><button class="alt" data-a="share">分享邀請連結</button>
+    <div class="list">${s.players.map(p=>`<div class="p">${face(p.face)}<span class="n">${esc(p.name)}</span>${p.id===me?'<small>你</small>':''}</div>`).join('')}</div>
+    <button class="alt" data-a="prompt">自己錄一題（3 秒），已有 ${s.custom} 題</button>${talkBtn()}
+    ${isHost?`<div class="row">${[3,5,8].map(n=>`<button class="${s.rounds===n?'':'alt'}" data-a="rounds" data-v="${n}">${n} 題</button>`).join('')}</div><button class="go" data-a="start">開始</button>`:'<p>等房主按開始。</p>'}`;
+  else if(P==='listen'&&fresh)app.innerHTML=top+`<div class="mid">${face(my.face,1)}<h2>聽好了</h2><p>只播一次，等一下換你學。</p></div>`;
+  else if(P==='count'&&fresh){app.innerHTML=top+`<div class="mid"><p>準備開口</p><div class="num" id="cd">3</div></div>`;[2,1].forEach((n,i)=>setTimeout(()=>{const e=$('#cd');if(e)e.textContent=n},(i+1)*1000/SPEED))}
+  else if(P==='rec'&&fresh)app.innerHTML=top+`<div class="mid"><h1>開口學！</h1><p>正在錄音</p><div class="bar"><i style="animation-duration:${s.dur+.7}s"></i></div></div>`;
+  else if(P==='wait1'&&fresh)app.innerHTML=top+`<div class="mid"><h2>收集大家的錄音</h2></div>`;
+  else if(P==='play'){const n=s.now;if(fresh)app.innerHTML=top+`<div class="mid">${face(n.face,1)}<h2>${esc(n.name)}</h2>${n.fx?`<span class="tag">被惡搞：${esc(n.fx)}，扣 15 分</span>`:''}${n.x2?'<span class="tag">這題雙倍</span>':''}<div class="score" id="pts" aria-live="polite">…</div>${n.none?'<p>沒有收到錄音</p>':''}</div>`;if(n.pts!=null)$('#pts').textContent=n.pts}
+  else if(P==='wheel'){const w=s.spins[me];if(!w)return;
+    if(fresh){app.innerHTML=top+`<div class="mid"><div class="wheelbox"><div class="wheel" id="wh">${['+10','惡搞','雙倍','+20','惡搞','槓龜'].map((t,i)=>{const a=i*60+30;return`<span style="color:${[1,3,5].includes(i)?'#1d1a3d':'#fff'};transform:rotate(${a}deg) translateY(-85px)">${t}</span>`}).join('')}</div></div><div id="wr" style="width:100%"></div></div>`;
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{const e=$('#wh');if(e)e.style.transform=`rotate(${1440-(w.seg*60+30)}deg)`}));
+      setTimeout(()=>{wheelShown=s.round;wheelRes()},3100/SPEED)}
+    else wheelRes()}
+  else if(P==='end'){app.innerHTML=`<div class="mid" style="flex:0 1 auto">${(w=>w?face(w.face,1)+`<h1>${esc(w.name)}</h1><p>今晚的學舌王</p>`:'')([...s.players].sort((a,b)=>b.score-a.score)[0])}</div>${rank(s)}${talkBtn()}${isHost?'<button class="go" data-a="again">再來一局</button>':'<p>等房主開下一局。</p>'}`}
+}
+let wheelShown=0;
+function wheelRes(){const e=$('#wr');if(!e||wheelShown!==S.round||S.phase!=='wheel')return;const w=S.spins[me];if(!w)return;
+  e.innerHTML=w.k==='fx'?(w.done?'<h2>陷阱放好了</h2>':`<h2>${FX[w.fx][0]}</h2><p>下一題要整誰？</p><div class="list" style="margin-top:10px">${S.players.filter(p=>p.id!==me).map(p=>`<button data-a="pick" data-v="${esc(p.id)}">${esc(p.name)}</button>`).join('')}</div>`)
+  :`<h2>${{10:'多拿 10 分',20:'多拿 20 分',x2:'下一題雙倍',no:'什麼都沒有'}[w.k]}</h2>`+rank(S)}
+
+let busy=false;
+async function enter(host){
+  if(busy)return;my.name=$('#name').value.trim();const c=$('#code').value.trim().toUpperCase();
+  if(!my.name)return home('先輸入名字。');if(!host&&!/^[A-Z0-9]{5}$/.test(c))return home('房號是 5 個英文或數字。');
+  try{localStorage.xs=JSON.stringify(my)}catch(e){}
+  busy=true;isHost=host;code=host?Array.from({length:5},()=>'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[rnd(31)]).join(''):c;
+  try{const a=audioOn();app.innerHTML='<div class="mid"><h2>連線中</h2><p>請允許使用麥克風。</p></div>';await a;
+    if(LOCAL)localNet();else await peerNet();
+    if(host)hostStart();else net.send(null,{t:'hello',name:my.name,face:my.face});
+  }catch(e){try{peer?.destroy()}catch(_){}peer=null;home(e.message)}
+  busy=false;
+}
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,v=b.dataset.v;ac?.resume();
+  if(a==='face'){my.name=$('#name').value;my.face=+v;home()}
+  else if(a==='create')enter(true);else if(a==='join')enter(false);
+  else if(a==='share'){const url=location.href.split('#')[0]+'#'+code;try{if(navigator.share)await navigator.share({title:'學舌大會',text:'房號 '+code,url});else{await navigator.clipboard.writeText(url);b.textContent='已複製連結'}}catch(_){}}
+  else if(a==='talk'){talk=!talk;b.textContent=talk?'語音聊天：開':'語音聊天：關';syncVoice()}
+  else if(a==='rounds'){S.rounds=+v;cast()}
+  else if(a==='start'&&S.phase==='lobby'&&!H.on){H.on=true;try{await runGame()}finally{H.on=false}}
+  else if(a==='again'&&S.phase==='end'){S.phase='lobby';S.round=0;S.rounds=[3,5,8].includes(S.rounds)?S.rounds:5;S.players.forEach(p=>p.score=0);cast()}
+  else if(a==='pick')toHost({t:'pick',to:v});
+  else if(a==='prompt'&&!rec){b.disabled=true;b.textContent='錄音中，開口！';const x=await record(3);if(S.phase==='lobby')toHost({t:'prompt',buf:i16(x)});view(S,true)}
+});
+home();
+</script>
+</body>
+</html>
